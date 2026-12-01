@@ -1,0 +1,37 @@
+services:
+  v6tunnel:
+    build: .
+    container_name: v6tunnel
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv6.conf.all.forwarding: "1"
+      net.ipv6.conf.all.disable_ipv6: "0"
+      # Replies from the translator arrive on a different interface than the
+      # main routing table expects, so strict reverse-path filtering drops them.
+      net.ipv4.conf.all.rp_filter: "0"
+      net.ipv4.conf.default.rp_filter: "0"
+    ports:
+      # Bound to the LAN address only, so neither is exposed on other interfaces.
+      - "${LAN_IP}:${WG_PORT}:51830/udp"
+      - "${LAN_IP}:${WEB_PORT}:8080/tcp"
+    environment:
+      LAN_IP: ${LAN_IP}
+      LAN_CIDR: ${LAN_CIDR}
+      WG_PORT: ${WG_PORT}
+      WEB_PASSWORD: ${WEB_PASSWORD}
+    volumes:
+      - ./data:/data
+    networks:
+      - v6net
+
+networks:
+  v6net:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: fd66:7475:6e6c::/64

@@ -1,0 +1,953 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tunnel</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f1f0ea; --panel: #fdfcf8; --ink: #17201c; --muted: #64706a;
+    --line: #d9d6ca; --accent: #0b6e4f; --accent-ink: #ffffff;
+    --bad: #b3361e; --warn: #8a5a00;
+    --sea: #e6ebe8; --grid: #d3dad6; --land: #d3cfc0; --land-hover: #c4c0b0;
+    --has: #a5d1bd; --has-hover: #84c0a6; --in-use: #2f9a76; --vpn: #3d5a80;
+    --shadow: 0 8px 28px rgb(20 30 25 / 0.12);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101513; --panel: #171d1a; --ink: #e6ebe7; --muted: #8d9a93;
+      --line: #2a332f; --accent: #4fc79c; --accent-ink: #06201a;
+      --bad: #f0806a; --warn: #e0b04f;
+      --sea: #0c1110; --grid: #171e1b; --land: #232b27; --land-hover: #2d3732;
+      --has: #1d4639; --has-hover: #27604e; --in-use: #2f8f6f; --vpn: #8fb3e0;
+      --shadow: 0 8px 28px rgb(0 0 0 / 0.45);
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--sea); color: var(--ink);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+
+  /* The map fills the viewport; everything else floats above it. */
+  #map {
+    position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0;
+    touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
+  }
+  #map.dragging { cursor: grabbing; }
+  #grid path { fill: none; stroke: var(--grid); stroke-width: 1; vector-effect: non-scaling-stroke; }
+  #land path { fill: var(--land); stroke: var(--sea); stroke-width: 0.6; vector-effect: non-scaling-stroke; }
+  #land path:hover { fill: var(--land-hover); }
+  #land path.has { fill: var(--has); cursor: pointer; }
+  #land path.has:hover { fill: var(--has-hover); }
+  #land path.in-use { fill: var(--in-use); }
+  #land path.in-use:hover { fill: var(--in-use); filter: brightness(1.08); }
+  #land path.chosen { stroke: var(--ink); stroke-width: 1.6; }
+  .marker { cursor: pointer; }
+  .marker .hit { fill: transparent; }
+  .marker .pin { fill: var(--muted); stroke: var(--panel); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+  .marker.ok .pin { fill: var(--accent); }
+  .marker.bad .pin { fill: var(--bad); }
+  .marker.vpn .pin { fill: var(--vpn); }
+  .marker .ring { fill: none; stroke: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
+  .marker.active .ring { stroke: var(--ink); }
+  .marker:hover .ring { stroke: var(--ink); }
+  @media (prefers-reduced-motion: no-preference) {
+    .marker.active .ring { animation: pulse 2.4s ease-out infinite; transform-box: fill-box; transform-origin: center; }
+    @keyframes pulse { 0% { transform: scale(0.7); opacity: 1; } 80%, 100% { transform: scale(1.9); opacity: 0; } }
+  }
+
+  #tip {
+    position: fixed; z-index: 5; pointer-events: none; max-width: 240px;
+    background: var(--ink); color: var(--panel); border-radius: 6px;
+    padding: 6px 10px; font-size: 0.86rem; line-height: 1.35; box-shadow: var(--shadow);
+  }
+  #tip b { display: block; }
+  #tip span { display: block; opacity: 0.8; }
+
+  /* Shared surfaces */
+  .glass {
+    background: color-mix(in srgb, var(--panel) 88%, transparent);
+    -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2);
+    border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+  }
+  .k {
+    font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--muted); white-space: nowrap;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+  .dot.bad { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 22%, transparent); }
+  .dot.vpn { background: var(--vpn); }
+  .flag {
+    width: 20px; height: 15px; flex: none; border-radius: 2px; object-fit: cover;
+    box-shadow: 0 0 0 1px rgb(0 0 0 / 0.18);
+  }
+  a.button, button {
+    font: inherit; font-size: 0.86rem; font-weight: 600; cursor: pointer;
+    border-radius: 7px; padding: 6px 11px; text-decoration: none;
+    border: 1px solid var(--line); background: transparent; color: var(--ink);
+  }
+  a.button:hover, button:hover { border-color: var(--muted); }
+  a.button.primary, button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.icon, a.icon {
+    display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; flex: none;
+  }
+  .icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, label:focus-within {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+  input, select {
+    font: inherit; padding: 6px 10px; border-radius: 7px; min-width: 0;
+    border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+  }
+  .detail { font: 0.78rem/1.4 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+  .error { color: var(--bad); font-size: 0.86rem; margin: 8px 0 0; }
+  .error:empty { display: none; }
+  .note { color: var(--muted); font-size: 0.84rem; margin: 10px 0 0; }
+
+  /* Top centre: one horizontal status bar and the settings button */
+  #top {
+    position: fixed; z-index: 3; top: 14px; left: 50%; transform: translateX(-50%);
+    width: max-content; max-width: calc(100vw - 24px);
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: stretch;
+  }
+  .bar { display: flex; min-width: 0; overflow: hidden; }
+  .seg { padding: 9px 16px 10px; min-width: 0; border-left: 1px solid var(--line); }
+  .seg:first-child { border-left: 0; }
+  .seg .v { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 0.98rem; white-space: nowrap; }
+  .seg .v span:last-child { overflow: hidden; text-overflow: ellipsis; }
+  .seg .d { font: 0.76rem/1.35 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .seg.main { flex: 0 1 auto; }
+  #open-settings { width: auto; height: auto; aspect-ratio: 1; min-width: 44px; color: var(--muted); }
+  #open-settings:hover { color: var(--ink); }
+  #open-settings svg { width: 20px; height: 20px; }
+  #alert {
+    grid-column: 1 / -1; justify-self: center; margin: 0; padding: 5px 12px; border-radius: 999px;
+    font-size: 0.84rem; font-weight: 600; color: var(--warn);
+    background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--line);
+  }
+
+  /* Side panels */
+  .side {
+    position: fixed; z-index: 2; top: 14px; bottom: 14px; width: 320px;
+    display: flex; flex-direction: column; gap: 10px; pointer-events: none;
+  }
+  #left { left: 14px; }
+  #right { right: 14px; }
+  .side > section { pointer-events: auto; padding: 14px; min-height: 0; display: flex; flex-direction: column; }
+  .side h2 { margin: 0 0 10px; }
+  @media (max-width: 1500px) and (min-width: 761px) {
+    /* Not enough room beside the bar: side panels start underneath it. */
+    .side { top: 96px; }
+  }
+
+  .device { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .device:first-child { border-top: 0; padding-top: 0; }
+  .device .who { flex: 1 1 0; min-width: 0; }
+  .device .name { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+  #devices { overflow-y: auto; scrollbar-width: thin; }
+  form.inline { display: flex; gap: 6px; margin-top: 10px; }
+  form.inline input { flex: 1 1 0; }
+
+  #filter { width: 100%; margin-bottom: 8px; }
+  .choices, .group { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); }
+  .choices { overflow-y: auto; scrollbar-width: thin; padding: 2px 6px 2px 2px; margin: 0 -6px 0 -2px; min-height: 0; align-content: start; }
+  .group .head { display: flex; gap: 4px; }
+  .group .head .choice { flex: 1 1 0; min-width: 0; }
+  button.choice {
+    display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+    font-weight: 400; padding: 6px 9px; background: color-mix(in srgb, var(--panel) 70%, transparent);
+  }
+  button.choice.sub { margin-left: 16px; width: calc(100% - 16px); padding: 3px 9px; font-size: 0.82rem; border-color: transparent; background: transparent; }
+  button.choice.sub:hover { border-color: var(--line); }
+  button.choice[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .choice .place { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .choice .by { color: var(--muted); font-size: 0.8rem; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .choice .ms { color: var(--muted); font: 0.76rem var(--mono); white-space: nowrap; }
+  .choice .flag { width: 16px; height: 12px; }
+  button.toggle { flex: none; width: 40px; padding: 0; color: var(--muted); font: 0.76rem var(--mono); }
+  .tag {
+    font-size: 0.66rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+    padding: 1px 7px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); white-space: nowrap;
+  }
+
+  .zoom { position: fixed; z-index: 2; left: 14px; bottom: 14px; display: flex; gap: 4px; padding: 4px; border-radius: 10px; }
+  .zoom button { border-color: transparent; }
+
+  /* Settings: a full view over the map */
+  dialog#settings {
+    width: min(880px, calc(100vw - 24px)); height: min(760px, calc(100vh - 24px)); max-width: none; max-height: none;
+    padding: 0; color: var(--ink); overflow: hidden;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
+  }
+  dialog#settings[open] { display: flex; flex-direction: column; }
+  dialog#settings::backdrop { background: rgb(8 14 12 / 0.45); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+  .settings-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  .settings-head h2 { margin: 0; flex: 1 1 auto; font-size: 1.05rem; font-weight: 700; }
+  .settings-body { padding: 4px 18px 20px; overflow-y: auto; }
+  .settings-body > section { padding: 16px 0; border-top: 1px solid var(--line); }
+  .settings-body > section:first-child { border-top: 0; }
+  .settings-body h3 { margin: 0 0 4px; font-size: 0.95rem; }
+  .settings-body .note { margin: 0 0 12px; max-width: 64ch; }
+  .vpn-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--line); }
+  .vpn-row:first-child { border-top: 0; }
+  .vpn-row .name { flex: 1 1 180px; font-weight: 600; }
+  .vpn-row select { flex: 0 1 190px; }
+  .vpn-row .detail { flex-basis: 100%; }
+  .empty { color: var(--muted); padding: 6px 0 12px; }
+  #vpn-add { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; margin-top: 12px; }
+  .drop {
+    grid-column: 1 / -1; display: grid; place-items: center; gap: 2px; text-align: center; cursor: pointer;
+    padding: 18px 12px; border: 1.5px dashed var(--line); border-radius: 10px; color: var(--muted);
+  }
+  .drop:hover, .drop.over { border-color: var(--accent); color: var(--ink); }
+  .drop strong { color: var(--ink); }
+  .drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  ol { margin: 0; padding-left: 20px; }
+  li { margin-bottom: 4px; }
+  li a { color: var(--accent); }
+
+  /* Small screens: bar on top, map behind, panels scroll up over the map. */
+  @media (max-width: 760px) {
+    #top { top: 8px; width: calc(100vw - 16px); max-width: none; }
+    /* The exit takes the first row; the two smaller readings share the second. */
+    .bar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .seg { padding: 7px 12px 8px; border-top: 1px solid var(--line); }
+    .seg.main { grid-column: 1 / -1; order: -1; border-left: 0; border-top: 0; }
+    .seg:last-child { border-left: 1px solid var(--line); }
+    #open-settings { aspect-ratio: auto; }
+    #panels { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 10px; padding: 52vh 10px 20px; pointer-events: none; }
+    .side { position: static; width: auto; }
+    #right { order: -1; }
+    .choices { max-height: 50vh; }
+    .zoom { display: none; }
+    #vpn-add { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<svg id="map" preserveAspectRatio="none" aria-hidden="true">
+  <g id="grid"></g>
+  <g id="land"></g>
+  <g id="markers"></g>
+</svg>
+<div id="tip" hidden></div>
+
+<header id="top">
+  <div class="bar glass" role="status">
+    <div class="seg">
+      <div class="k">Native IPv6</div>
+      <div class="v"><span class="dot" id="v6-dot"></span><span id="v6-state">Checking</span></div>
+      <div class="d" id="v6-detail">&nbsp;</div>
+    </div>
+    <div class="seg main">
+      <div class="k" id="gw-label">Exit</div>
+      <div class="v"><span class="dot" id="gw-dot"></span><img class="flag" id="gw-flag" alt="" hidden><span id="gw-state">Checking</span></div>
+      <div class="d" id="gw-detail">&nbsp;</div>
+    </div>
+    <div class="seg">
+      <div class="k">Devices</div>
+      <div class="v"><span class="dot" id="dev-dot"></span><span id="dev-state">–</span></div>
+      <div class="d" id="dev-detail">&nbsp;</div>
+    </div>
+  </div>
+  <button type="button" class="icon glass" id="open-settings" aria-label="Settings" title="Settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+  </button>
+  <p id="alert" role="alert" hidden></p>
+</header>
+
+<main id="panels">
+  <div class="side" id="left">
+    <section class="glass" aria-labelledby="devices-title">
+      <h2 class="k" id="devices-title">Devices</h2>
+      <div id="devices"></div>
+      <form id="add" class="inline">
+        <input id="name" maxlength="12" placeholder="New device, e.g. laptop" aria-label="New device name" required>
+        <button type="submit">Add</button>
+      </form>
+      <p class="error" id="error" role="alert"></p>
+    </section>
+  </div>
+
+  <div class="side" id="right">
+    <section class="glass" aria-labelledby="exit-title">
+      <h2 class="k" id="exit-title">Exit location</h2>
+      <input id="filter" type="search" placeholder="Find a country or city" aria-label="Find a country or city" hidden>
+      <div class="choices" id="choices"></div>
+      <p class="note" id="exit-note"></p>
+      <p class="error" id="exit-error" role="alert"></p>
+    </section>
+  </div>
+</main>
+
+<div class="zoom glass" role="group" aria-label="Map zoom">
+  <button type="button" class="icon" id="zoom-in" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button type="button" class="icon" id="zoom-out" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+  <button type="button" class="icon" id="zoom-fit" aria-label="Show all locations" title="Show all locations"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+</div>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <div class="settings-head">
+    <h2 id="settings-title">Settings</h2>
+    <button type="button" class="icon" id="close-settings" aria-label="Close settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <div class="settings-body">
+    <section>
+      <h3>VPN subscriptions</h3>
+      <p class="note">Import a WireGuard config from a VPN you subscribe to. A Mullvad config unlocks every Mullvad location; any other adds the one server in the file. With a VPN location selected, all traffic exits there, IPv6 included.</p>
+      <div id="vpns"></div>
+      <form id="vpn-add">
+        <label class="drop" id="vpn-drop">
+          <input type="file" id="vpn-file" accept=".conf,text/plain" required>
+          <strong id="vpn-file-name">Drop a WireGuard .conf file here</strong>
+          <span>or click to choose one</span>
+        </label>
+        <input id="vpn-name" maxlength="24" placeholder="Name (optional)" aria-label="Name for this VPN">
+        <select id="vpn-country" aria-label="Country of the server"><option value="">Country: detect on first use</option></select>
+        <button type="submit" class="primary">Import</button>
+      </form>
+      <p class="error" id="vpn-error" role="alert"></p>
+    </section>
+    <section>
+      <h3>Connect a device</h3>
+      <ol>
+        <li>Install the <a href="https://www.wireguard.com/install/" target="_blank" rel="noopener">WireGuard app</a>.</li>
+        <li>Download the device's config from the Devices panel.</li>
+        <li>In WireGuard choose <strong>Import tunnel(s) from file</strong> and pick that config.</li>
+        <li>Press <strong>Activate</strong> to connect and <strong>Deactivate</strong> to disconnect.</li>
+      </ol>
+      <p class="note" style="margin-top:10px">Addresses in <span id="lan">your home network</span> skip the tunnel. Each config is for one device at a time. Changing the exit location never requires a new config.</p>
+    </section>
+  </div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const VERSION = {{ version|tojson }};
+const ICONS = {
+  download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+};
+const SVG = 'http://www.w3.org/2000/svg';
+
+function bytes(n) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
+}
+const el = (name, attrs = {}) => {
+  const node = document.createElementNS(SVG, name);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  return node;
+};
+const span = (className, text = '') => {
+  const node = document.createElement('span');
+  node.className = className;
+  node.textContent = text;
+  return node;
+};
+function iconButton(tag, icon, label, className = '') {
+  const node = document.createElement(tag);
+  node.className = `icon ${className}`;
+  if (tag === 'button') node.type = 'button';
+  node.setAttribute('aria-label', label);
+  node.title = label;
+  node.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[icon]}</svg>`;
+  return node;
+}
+const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
+const country = code => { try { return regionNames.of(code); } catch { return code; } };
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+// Flags are local SVG files (flag-icons, MIT), not emoji.
+function flag(code) {
+  const img = document.createElement('img');
+  img.className = 'flag';
+  img.alt = '';
+  img.loading = 'lazy';
+  img.src = `/static/flags/${code.toLowerCase()}.svg?v=${VERSION}`;
+  img.onerror = () => { img.hidden = true; };
+  return img;
+}
+
+function setCheck(prefix, result, okText, badText, detail) {
+  $(`${prefix}-dot`).className = `dot ${result.ok ? 'ok' : 'bad'}`;
+  $(`${prefix}-state`).textContent = result.ok ? okText : badText;
+  $(`${prefix}-detail`).textContent = result.ok ? detail : ' ';
+  $(`${prefix}-detail`).title = result.ok ? detail : '';
+}
+
+// --- Devices -----------------------------------------------------------------
+
+function deviceRow(device) {
+  const row = document.createElement('div');
+  row.className = 'device';
+  const who = document.createElement('div');
+  who.className = 'who';
+  const title = document.createElement('div');
+  title.className = 'name';
+  title.append(span(`dot ${device.connected ? 'ok' : ''}`), span('', device.name));
+  const info = document.createElement('div');
+  info.className = 'detail';
+  info.textContent = device.connected
+    ? `${bytes(device.rx)} up · ${bytes(device.tx)} down`
+    : `offline · ${device.address}`;
+  who.append(title, info);
+
+  const download = iconButton('a', 'download', `Download config for ${device.name}`, 'button primary');
+  download.href = `/devices/${device.id}/config`;
+  const remove = iconButton('button', 'trash', `Remove ${device.name}`, 'danger');
+  remove.onclick = async () => {
+    if (!confirm(`Remove ${device.name}? Its config will stop working.`)) return;
+    await fetch(`/api/devices/${device.id}`, { method: 'DELETE' });
+    refresh();
+  };
+  row.append(who, download, remove);
+  return row;
+}
+
+$('add').onsubmit = async event => {
+  event.preventDefault();
+  $('error').textContent = '';
+  const response = await fetch('/api/devices', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: $('name').value.trim() }),
+  });
+  if (response.ok) { $('name').value = ''; refresh(); return; }
+  $('error').textContent = response.status === 409
+    ? 'That name is already in use.'
+    : 'Use 1 to 12 letters, digits, - or _.';
+};
+
+// --- Exits: free gateways and imported VPN locations ------------------------
+
+const DEFAULT_NOTE = 'Click a highlighted country on the map, or pick one here. Free gateways move only IPv4 traffic; an imported VPN moves everything.';
+const speed = g => !g.checked ? 'checking' : g.ok ? `${g.ms} ms` : 'not responding';
+const fastest = list => list.filter(g => g.free && g.ok).sort((a, b) => a.ms - b.ms)[0];
+
+let world = null;         // map outlines, loaded once
+let latest = null;        // last /api/status response, plus .points
+let built = '';           // which set of exits the list and markers were built for
+const lands = {};         // country code -> its outline on the map
+const markers = {};       // exit id -> { g, pin, ring, hit }
+const choices = {};       // 'auto', country code or exit id -> { button, dot, ms, tag }
+const expanded = new Set();   // countries whose individual exits are listed
+let highlighted = [];     // country codes currently coloured on the map
+
+// Every place traffic can exit, free gateway or VPN location, in one shape.
+const pointsOf = data => [
+  ...data.gateways.map(g => ({ ...g, free: true })),
+  ...data.exits.map(e => ({ ...e, free: false })),
+];
+const sources = list => [...new Set(list.map(p => p.free ? 'free' : p.name))].join(' + ');
+
+async function choose(id) {
+  $('exit-error').textContent = '';
+  const response = await fetch('/api/gateway', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }),
+  }).catch(() => null);
+  if (!response || !response.ok) $('exit-error').textContent = 'Could not change the exit location.';
+  refresh();
+}
+
+function buildChoices(data) {
+  for (const key of Object.keys(choices)) delete choices[key];
+  const row = (key, place, by, sub, code) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = sub ? 'choice sub' : 'choice';
+    const c = { button, dot: span('dot'), ms: span('ms'), tag: span('tag', 'In use') };
+    c.tag.hidden = true;
+    button.append(c.dot, ...(code ? [flag(code)] : []), span('place', place), span('by', by), c.tag, c.ms);
+    button.onclick = () => choose(key === 'auto' ? null : key);
+    button.dataset.find = `${place} ${by}`.toLowerCase();
+    choices[key] = c;
+    return button;
+  };
+  const rows = [row('auto', 'Automatic', 'fastest free gateway')];
+  // A VPN whose country is not known yet (it is detected on first use).
+  for (const p of data.points.filter(p => !p.country)) rows.push(row(p.id, p.name, 'imported VPN'));
+
+  const codes = [...new Set(data.points.map(p => p.country).filter(Boolean))]
+    .sort((a, b) => country(a).localeCompare(country(b)));
+  for (const code of codes) {
+    const inCountry = data.points.filter(p => p.country === code);
+    const group = document.createElement('div');
+    group.className = 'group';
+    group.dataset.find = `${country(code)} ${inCountry.map(p => `${p.city} ${p.name}`).join(' ')}`.toLowerCase();
+    const head = document.createElement('div');
+    head.className = 'head';
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'toggle';
+    const subs = document.createElement('div');
+    subs.className = 'group';
+    subs.append(...inCountry.map(p => row(p.id, p.city, p.name, true)));
+    const show = open => {
+      subs.hidden = !open;
+      toggle.textContent = `${inCountry.length} ${open ? '▾' : '▸'}`;
+      toggle.setAttribute('aria-expanded', open);
+      toggle.setAttribute('aria-label', `${open ? 'Hide' : 'Show'} the ${plural(inCountry.length, 'location')} in ${country(code)}`);
+    };
+    toggle.onclick = () => { expanded.has(code) ? expanded.delete(code) : expanded.add(code); show(expanded.has(code)); };
+    show(expanded.has(code));
+    head.append(row(code, country(code), sources(inCountry), false, code), toggle);
+    group.append(head, subs);
+    rows.push(group);
+  }
+  $('choices').replaceChildren(...rows);
+  $('filter').hidden = codes.length <= 8;
+  applyFilter();
+}
+
+function applyFilter() {
+  const words = $('filter').hidden ? '' : $('filter').value.trim().toLowerCase();
+  for (const node of $('choices').children) {
+    node.hidden = !!words && node.dataset.find !== undefined && !node.dataset.find.includes(words);
+  }
+}
+$('filter').oninput = applyFilter;
+
+function buildLand() {
+  // A faint graticule every 30 degrees, drawn under the countries.
+  const lines = [];
+  for (let lon = -180; lon <= 180; lon += 30) lines.push(`M${project(lon, 84)}L${project(lon, -60)}`);
+  for (let lat = -60; lat <= 60; lat += 30) lines.push(`M${project(-180, lat)}L${project(180, lat)}`);
+  $('grid').replaceChildren(el('path', { d: lines.join('') }));
+  $('land').replaceChildren(...world.countries.map(([code, name, d]) => {
+    const path = el('path', { d, 'data-name': name });
+    if (code) { path.dataset.code = code; lands[code] = path; }
+    return path;
+  }));
+  countryOptions($('vpn-country'));
+}
+
+// Fills a <select> with every country on the map, keeping its first option.
+function countryOptions(select, value = '') {
+  if (!world) return;
+  const options = world.countries.map(([code]) => code).filter(Boolean)
+    .sort((a, b) => country(a).localeCompare(country(b)))
+    .map(code => new Option(country(code), code));
+  select.append(...options);
+  select.value = value || '';
+}
+
+function buildMarkers(data) {
+  for (const key of Object.keys(markers)) delete markers[key];
+  $('markers').replaceChildren();
+  for (const p of data.points) {
+    if (p.lat == null) continue;
+    const m = { g: el('g', { 'data-exit': p.id }), hit: el('circle', { class: 'hit' }),
+      ring: el('circle', { class: 'ring' }), pin: el('circle', { class: 'pin' }) };
+    m.g.append(m.hit, m.ring, m.pin);
+    markers[p.id] = m;
+    $('markers').append(m.g);
+  }
+  view.auto ? fitView() : applyView();
+}
+
+// 'ok', 'bad', 'vpn' (not in use, so not checked) or '' (no result yet).
+function stateOf(p, data) {
+  if (p.free) return !p.checked ? '' : p.ok ? 'ok' : 'bad';
+  if (p.id !== data.active) return 'vpn';
+  return data.vpn.ok ? 'ok' : '';
+}
+
+function renderExits(data) {
+  const signature = data.points.map(p => `${p.id}/${p.country}/${p.name}`).join();
+  if (signature !== built) {
+    // On first sight, open the country whose specific location is selected.
+    const pinned = data.points.find(p => p.id === data.pinned);
+    if (!built && pinned && pinned.country) expanded.add(pinned.country);
+    buildChoices(data);
+  }
+  if (world && !$('land').childElementCount) buildLand();
+  if (world && (signature !== built || !$('markers').childElementCount)) buildMarkers(data);
+  built = signature;
+
+  const active = data.points.find(p => p.id === data.active);
+  const pinnedPoint = data.points.find(p => p.id === data.pinned);
+  const chosenCountry = pinnedPoint ? pinnedPoint.country : data.pinned;
+
+  for (const p of data.points) {
+    const state = stateOf(p, data);
+    if (markers[p.id]) markers[p.id].g.setAttribute('class', `marker ${state}${p === active ? ' active' : ''}`);
+    const c = choices[p.id];
+    c.dot.className = `dot ${state}`;
+    c.ms.textContent = p.free ? speed(p)
+      : p === active ? (data.vpn.ok ? `${data.vpn.ms} ms` : 'connecting')
+      : p.servers > 1 ? plural(p.servers, 'server') : '';
+    c.tag.hidden = p !== active;
+    c.button.setAttribute('aria-pressed', p.id === data.pinned);
+  }
+
+  for (const code of highlighted) if (lands[code]) lands[code].removeAttribute('class');
+  highlighted = [...new Set(data.points.map(p => p.country).filter(Boolean))];
+  for (const code of highlighted) {
+    const inCountry = data.points.filter(p => p.country === code);
+    const inUse = !!active && active.country === code;
+    const states = inCountry.map(p => stateOf(p, data));
+    const best = fastest(inCountry);
+    const c = choices[code];
+    c.dot.className = `dot ${['ok', 'vpn', 'bad', ''].find(s => states.includes(s))}`;
+    c.ms.textContent = inCountry.some(p => !p.free) ? '' : best ? `${best.ms} ms` : speed(inCountry[0]);
+    c.tag.hidden = !inUse;
+    c.button.setAttribute('aria-pressed', data.pinned === code);
+    if (lands[code]) lands[code].setAttribute('class', `has${inUse ? ' in-use' : ''}${chosenCountry === code ? ' chosen' : ''}`);
+  }
+  choices.auto.button.setAttribute('aria-pressed', data.pinned === null);
+  choices.auto.dot.className = `dot ${data.gateways.some(g => g.ok) ? 'ok' : ''}`;
+
+  let note = DEFAULT_NOTE;
+  if (active && !active.free) {
+    if (!data.vpn.ok) note = `${active.name} is not connected yet. Traffic is blocked rather than sent another way; pick Automatic to go back to the free gateways.`;
+  } else if (data.pinned && active && active.id !== data.pinned && active.country !== data.pinned) {
+    // The server falls back to another free gateway when the chosen one is down.
+    note = `${pinnedPoint ? pinnedPoint.city : country(data.pinned)} is not responding, so ${active.city} is filling in until it returns.`;
+  }
+  $('exit-note').textContent = note;
+}
+
+// --- Settings: imported VPNs ---------------------------------------------------
+
+let vpnsBuilt = null;   // the configs the settings list was last drawn for
+
+function vpnRow(config) {
+  const row = document.createElement('div');
+  row.className = 'vpn-row';
+  const name = document.createElement('input');
+  name.className = 'name';
+  name.maxLength = 24;
+  name.value = config.name;
+  name.setAttribute('aria-label', `Name of ${config.name}`);
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.textContent = 'Save';
+  save.disabled = true;
+  const parts = [span('dot vpn'), name];
+
+  let where = null;
+  if (config.provider !== 'mullvad') {
+    // Only a single-server VPN needs telling where it is; Mullvad's list says.
+    where = document.createElement('select');
+    where.setAttribute('aria-label', `Country of ${config.name}`);
+    where.append(new Option('Country: detect on first use', ''));
+    countryOptions(where, config.country);
+    parts.push(where);
+  }
+  const changed = () => name.value.trim() !== config.name || (where && where.value !== (config.country || ''));
+  const update = () => { save.disabled = !changed() || !name.value.trim(); };
+  name.oninput = update;
+  if (where) where.onchange = update;
+  const submit = async () => {
+    if (save.disabled) return;
+    $('vpn-error').textContent = '';
+    const body = { name: name.value.trim() };
+    if (where) body.country = where.value || null;
+    const response = await fetch(`/api/vpn/${config.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).catch(() => null);
+    if (response && response.ok) { vpnsBuilt = null; refresh(); return; }
+    const problem = response ? await response.json().catch(() => null) : null;
+    $('vpn-error').textContent = (problem && problem.error) || 'Could not save that change.';
+  };
+  save.onclick = submit;
+  name.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } };
+
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'danger';
+  remove.textContent = 'Remove';
+  remove.setAttribute('aria-label', `Remove ${config.name}`);
+  remove.onclick = async () => {
+    if (!confirm(`Remove ${config.name}? Its key is deleted from this server.`)) return;
+    await fetch(`/api/vpn/${config.id}`, { method: 'DELETE' });
+    refresh();
+  };
+  const info = span('detail', config.provider === 'mullvad'
+    ? `Mullvad · ${plural(config.locations, 'location')} from one config`
+    : `One server${config.country ? ` in ${country(config.country)}` : ' · country not known yet'}`);
+  row.append(...parts, save, remove, info);
+  return row;
+}
+
+// Redrawn only when the configs change, so typing a new name is never wiped by a refresh.
+function renderVpns(data) {
+  const signature = JSON.stringify(data.configs) + !!world;
+  if (signature === vpnsBuilt) return;
+  vpnsBuilt = signature;
+  if (data.configs.length) $('vpns').replaceChildren(...data.configs.map(vpnRow));
+  else $('vpns').replaceChildren(Object.assign(document.createElement('div'), { className: 'empty', textContent: 'No VPN imported yet.' }));
+}
+
+function fileChosen() {
+  const file = $('vpn-file').files[0];
+  $('vpn-file-name').textContent = file ? file.name : 'Drop a WireGuard .conf file here';
+  // A country code hinted at by the file name, e.g. "wg-NL-12.conf".
+  const tokens = file ? file.name.replace(/\.[^.]*$/, '').split(/[^A-Za-z]+/) : [];
+  $('vpn-country').value = tokens.map(t => t.toUpperCase()).find(t => t.length === 2 && lands[t]) || '';
+}
+$('vpn-file').onchange = fileChosen;
+for (const type of ['dragenter', 'dragover']) {
+  $('vpn-drop').addEventListener(type, e => { e.preventDefault(); $('vpn-drop').classList.add('over'); });
+}
+for (const type of ['dragleave', 'drop']) {
+  $('vpn-drop').addEventListener(type, e => { e.preventDefault(); $('vpn-drop').classList.remove('over'); });
+}
+$('vpn-drop').addEventListener('drop', e => {
+  if (!e.dataTransfer.files.length) return;
+  $('vpn-file').files = e.dataTransfer.files;
+  fileChosen();
+});
+
+$('vpn-add').onsubmit = async event => {
+  event.preventDefault();
+  $('vpn-error').textContent = '';
+  const file = $('vpn-file').files[0];
+  if (!file) return;
+  if (file.size > 16 * 1024) { $('vpn-error').textContent = 'That file is too large to be a WireGuard config.'; return; }
+  const response = await fetch('/api/vpn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ config: await file.text(), name: $('vpn-name').value, country: $('vpn-country').value || null }),
+  }).catch(() => null);
+  if (response && response.ok) { $('vpn-add').reset(); fileChosen(); refresh(); return; }
+  const problem = response ? await response.json().catch(() => null) : null;
+  $('vpn-error').textContent = (problem && problem.error) || 'Could not import that file.';
+};
+
+$('open-settings').onclick = () => $('settings').showModal();
+$('close-settings').onclick = () => $('settings').close();
+// A click on the dimmed area around the view closes it.
+$('settings').addEventListener('click', e => { if (e.target === $('settings')) $('settings').close(); });
+
+// --- Map view: pan, zoom, hover ----------------------------------------------
+
+const map = $('map');
+const view = { x: 0, y: 0, s: 1, auto: true };   // s = screen pixels per map unit
+const project = (lon, lat) => [(lon + 180) * world.k * world.cos, (world.top - lat) * world.k];
+const narrow = () => matchMedia('(max-width: 760px)').matches;
+
+function applyView() {
+  if (!world) return;
+  const { width, height } = map.getBoundingClientRect();
+  const worldWidth = 360 * world.k * world.cos, worldHeight = (world.top + 60) * world.k;
+  // Keep the middle of the screen over the world so the map cannot be lost.
+  view.x = Math.min(Math.max(view.x, -width / view.s / 2), worldWidth - width / view.s / 2);
+  view.y = Math.min(Math.max(view.y, -height / view.s / 2), worldHeight - height / view.s / 2);
+  map.setAttribute('viewBox', `${view.x} ${view.y} ${width / view.s} ${height / view.s}`);
+
+  if (!latest) return;
+  const u = 7 / view.s;   // markers stay the same size on screen at any zoom
+  const stacks = {};
+  for (const g of latest.points) if (g.lat != null) (stacks[`${g.lat},${g.lon}`] ||= []).push(g);
+  for (const stack of Object.values(stacks)) {
+    stack.forEach((g, i) => {
+      // Exits in the same city sit side by side instead of on top of each other.
+      const [cx, cy] = project(g.lon, g.lat);
+      const px = cx + (i - (stack.length - 1) / 2) * 2.6 * u;
+      const m = markers[g.id];
+      if (!m) return;
+      for (const [node, r] of [[m.hit, 2.2], [m.ring, 1.7], [m.pin, 0.95]]) {
+        node.setAttribute('cx', px); node.setAttribute('cy', cy); node.setAttribute('r', r * u);
+      }
+    });
+  }
+}
+
+// Frames every exit inside the part of the screen the panels leave free.
+function fitView() {
+  if (!world || !latest) return;
+  const { width, height } = map.getBoundingClientRect();
+  const top = $('top').getBoundingClientRect().bottom;
+  const free = narrow()
+    ? { left: 0, top, right: width, bottom: height * 0.52 }
+    : { left: $('left').getBoundingClientRect().right, top, right: $('right').getBoundingClientRect().left, bottom: height };
+  const placed = latest.points.filter(p => p.lat != null);
+  const lons = placed.map(p => p.lon), lats = placed.map(p => p.lat);
+  const [x0, y1] = project(Math.max(Math.min(...lons) - 9, -180), Math.max(Math.min(...lats) - 9, -58));
+  const [x1, y0] = project(Math.min(Math.max(...lons) + 9, 190), Math.min(Math.max(...lats) + 7, 84));
+  view.s = Math.min((free.right - free.left) / (x1 - x0), (free.bottom - free.top) / (y1 - y0));
+  view.x = (x0 + x1) / 2 - (free.left + free.right) / 2 / view.s;
+  view.y = (y0 + y1) / 2 - (free.top + free.bottom) / 2 / view.s;
+  view.auto = true;
+  applyView();
+}
+
+function zoomAt(cx, cy, factor) {
+  if (!world) return;
+  const { width } = map.getBoundingClientRect();
+  const s = Math.min(Math.max(view.s * factor, width / (360 * world.k * world.cos) * 0.9), 60);
+  const mx = view.x + cx / view.s, my = view.y + cy / view.s;
+  view.s = s; view.x = mx - cx / s; view.y = my - cy / s; view.auto = false;
+  applyView();
+}
+
+const pointers = new Map();
+let dragged = false;   // true once a press has moved; suppresses the click that follows
+const spread = () => { const [a, b] = [...pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+
+map.addEventListener('pointerdown', e => {
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) dragged = false;
+});
+addEventListener('pointermove', e => {
+  const p = pointers.get(e.pointerId);
+  if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  if (pointers.size === 1) {
+    if (!dragged && Math.hypot(dx, dy) < 5) return;
+    dragged = true;
+    map.classList.add('dragging');
+    $('tip').hidden = true;
+    view.x -= dx / view.s; view.y -= dy / view.s; view.auto = false;
+    p.x = e.clientX; p.y = e.clientY;
+    applyView();
+  } else if (pointers.size === 2) {
+    const before = spread();
+    p.x = e.clientX; p.y = e.clientY;
+    const [a, b] = [...pointers.values()];
+    dragged = true;
+    zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, spread() / before);
+  }
+});
+for (const type of ['pointerup', 'pointercancel']) {
+  addEventListener(type, e => { pointers.delete(e.pointerId); map.classList.remove('dragging'); });
+}
+map.addEventListener('wheel', e => {
+  e.preventDefault();
+  zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015));
+}, { passive: false });
+$('zoom-in').onclick = () => zoomAt(innerWidth / 2, innerHeight / 2, 1.5);
+$('zoom-out').onclick = () => zoomAt(innerWidth / 2, innerHeight / 2, 1 / 1.5);
+$('zoom-fit').onclick = fitView;
+addEventListener('resize', () => view.auto ? fitView() : applyView());
+
+// What the thing under the pointer is: [title, ...lines], or null for open sea.
+function describe(target) {
+  if (!latest) return null;
+  const marker = target.closest('[data-exit]');
+  if (marker) {
+    const p = latest.points.find(x => x.id === marker.dataset.exit);
+    return [`${p.city}, ${country(p.country)}`,
+      p.free ? `Free gateway · ${p.name} · ${speed(p)}` : `${p.name} · ${plural(p.servers, 'server')}`,
+      p.id === latest.active ? 'In use' : 'Click to exit here'];
+  }
+  const land = target.closest('path[data-name]');
+  if (!land) return null;
+  const inCountry = latest.points.filter(p => p.country && p.country === land.dataset.code);
+  if (!inCountry.length) return [land.dataset.name, 'No exit here'];
+  const free = inCountry.filter(p => p.free), paid = inCountry.filter(p => !p.free);
+  const best = fastest(free);
+  const lines = [];
+  if (paid.length) lines.push(`${sources(paid)} · ${plural(paid.length, 'location')}`);
+  if (free.length) lines.push(`${plural(free.length, 'free gateway')} · ${best ? `fastest ${best.ms} ms` : speed(free[0])}`);
+  const active = inCountry.find(p => p.id === latest.active);
+  return [land.dataset.name, ...lines, active ? `In use, through ${active.city}` : 'Click to exit here'];
+}
+
+function showTip(e) {
+  const lines = describe(e.target);
+  const tip = $('tip');
+  if (!lines) { tip.hidden = true; return; }
+  const title = document.createElement('b');
+  title.textContent = lines[0];
+  tip.replaceChildren(title, ...lines.slice(1).map(text => span('', text)));
+  tip.hidden = false;
+  const box = tip.getBoundingClientRect();
+  tip.style.left = `${Math.min(e.clientX + 14, innerWidth - box.width - 8)}px`;
+  tip.style.top = `${Math.min(e.clientY + 16, innerHeight - box.height - 8)}px`;
+}
+
+map.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' && !pointers.size) showTip(e); });
+map.addEventListener('pointerleave', () => { $('tip').hidden = true; });
+map.addEventListener('click', e => {
+  if (dragged) return;
+  const marker = e.target.closest('[data-exit]');
+  const land = e.target.closest('path.has');
+  if (marker) choose(marker.dataset.exit);
+  else if (land) choose(land.dataset.code);
+  // Touch screens have no hover, so a tap is also how you read a country's name.
+  if (e.pointerType !== 'mouse') {
+    showTip(e);
+    clearTimeout(showTip.timer);
+    showTip.timer = setTimeout(() => { $('tip').hidden = true; }, 2500);
+  }
+});
+
+fetch(`/static/world.json?v=${VERSION}`).then(r => r.json()).then(json => {
+  world = json;
+  if (latest) { renderExits(latest); renderVpns(latest); }
+}).catch(() => { $('exit-error').textContent = 'The map could not be loaded. The list still works.'; });
+
+// --- Status ------------------------------------------------------------------
+
+function alertText(text) {
+  $('alert').hidden = !text;
+  $('alert').textContent = text || '';
+}
+
+async function refresh() {
+  let data;
+  try {
+    const response = await fetch('/api/status');
+    if (!response.ok) throw new Error();
+    data = await response.json();
+  } catch {
+    alertText('Cannot reach the tunnel server.');
+    return;
+  }
+  data.points = pointsOf(data);
+  latest = data;
+  const exit = data.points.find(p => p.id === data.active);
+  const viaVpn = !!exit && !exit.free;
+  const seen = viaVpn ? data.vpn : exit && exit.ok ? exit : { ok: false };
+  const where = exit ? (exit.country ? `${exit.city}, ${country(exit.country)}` : exit.name) : '';
+  const seenAs = seen.ok && seen.loc && exit.country && seen.loc !== exit.country ? ` · seen as ${country(seen.loc)}` : '';
+
+  setCheck('v6', data.ipv6, `Online · ${data.ipv6.ms} ms`, 'No IPv6 connection', data.ipv6.ip);
+  $('gw-label').textContent = viaVpn ? `All traffic · ${exit.name}` : 'IPv4 exit · free NAT64';
+  setCheck('gw', seen, where, viaVpn ? `${where} · connecting…` : 'No gateway available',
+    `${seen.ip} · ${seen.ms} ms${viaVpn ? ` · ${data.vpn.server}` : ` · ${exit ? exit.name : ''}`}${seenAs}`);
+  const flagCode = exit && exit.country ? exit.country.toLowerCase() : '';
+  if ($('gw-flag').dataset.code !== flagCode) {
+    $('gw-flag').dataset.code = flagCode;
+    $('gw-flag').hidden = !flagCode;
+    if (flagCode) $('gw-flag').src = `/static/flags/${flagCode}.svg?v=${VERSION}`;
+  }
+
+  const connected = data.devices.filter(d => d.connected).length;
+  $('dev-dot').className = `dot ${connected ? 'ok' : ''}`;
+  $('dev-state').textContent = `${connected} connected`;
+  $('dev-detail').textContent = `of ${data.devices.length} · LAN ${data.lan} direct`;
+
+  renderExits(data);
+  renderVpns(data);
+
+  if (!data.ipv6.ok) alertText('The server has no IPv6 connection right now.');
+  else if (viaVpn && !seen.ok) alertText(`Waiting for ${exit.name} to connect. Traffic is blocked until it does.`);
+  else if (!seen.ok) alertText('IPv6 sites work. IPv4-only sites are unreachable right now.');
+  else alertText('');
+
+  $('lan').textContent = data.lan;
+  $('devices').replaceChildren(...data.devices.map(deviceRow));
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

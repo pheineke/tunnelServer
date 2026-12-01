@@ -1,0 +1,20 @@
+# Secrets and local config
+.env
+
+# Runtime state (contains WireGuard private keys)
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# WireGuard configs that may get exported locally
+*.conf
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
